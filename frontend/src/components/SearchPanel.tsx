@@ -42,7 +42,7 @@ export function SearchPanel(props: Props) {
         <p className="eyebrow">QuantTrader / 离线回测工作台</p>
         <h1>把一只股票拆进 91 个策略实例里，直接看哪一套参数更能活下来。</h1>
         <p className="subtle">
-          数据完全来自本地 CSV。回测默认模拟 A 股散户 T+1，支持切换为 T+0 和 T+2 做对照研究。
+          数据完全来自本地 CSV。当前默认是策略验证模式：保留 A 股 100 股整手和交易成本，但不受本金门槛限制，支持切换 T+0、T+1、T+2 做对照研究。
         </p>
       </div>
       <div className="search-controls">

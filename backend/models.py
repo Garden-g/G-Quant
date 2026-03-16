@@ -135,6 +135,21 @@ class StockInfo(BaseModel):
     industry: str | None = None
 
 
+class BacktestFeatureInfo(BaseModel):
+    """回测模式与展示语义。
+
+    这个对象专门告诉前端“这次回测到底按什么规则跑的”，
+    避免用户把研究口径误解成真实账户模拟。
+    """
+
+    llm_enabled: bool = False
+    generated_at: str | None = None
+    mode: str = "research"
+    lot_size: int = 100
+    equity_basis: float = 100_000.0
+    capital_constrained: bool = False
+
+
 class BacktestResponse(BaseModel):
     """`/api/backtest` 的响应结构。"""
 
@@ -145,7 +160,7 @@ class BacktestResponse(BaseModel):
     rankings: list[RankingItem]
     price_series: list[PriceBar] = Field(default_factory=list)
     warning: list[str] = Field(default_factory=list)
-    features: dict[str, Any] = Field(default_factory=dict)
+    features: BacktestFeatureInfo = Field(default_factory=BacktestFeatureInfo)
 
 
 class AnalysisSseEvent(BaseModel):

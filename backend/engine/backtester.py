@@ -38,8 +38,26 @@ class Backtester:
     都需要显式状态机；纯向量化会把逻辑写得很难维护，也更容易出错。
     """
 
-    def __init__(self, initial_capital: float = config.INITIAL_CAPITAL) -> None:
-        self.initial_capital = initial_capital
+    def __init__(
+        self,
+        initial_capital: float = config.INITIAL_CAPITAL,
+        research_lot_size: int = config.RESEARCH_POSITION_LOT_SIZE,
+    ) -> None:
+        """初始化研究型回测器。
+
+        Args:
+            initial_capital: 统一净值展示基准，不再代表真实现金余额。
+            research_lot_size: 研究模式下每次建仓的标准股数。
+
+        Raises:
+            ValueError: 当标准仓位股数不是正整数时抛出。
+        """
+
+        if research_lot_size <= 0:
+            raise ValueError("research_lot_size 必须大于 0。")
+
+        self.initial_capital = float(initial_capital)
+        self.research_lot_size = int(research_lot_size)
 
     def run(
         self,
@@ -57,7 +75,9 @@ class Backtester:
         settlement_days = SETTLEMENT_TO_DAYS.get(settlement_mode, 1)
         exec_signals = signals.fillna(0).astype(int).shift(1).fillna(0).astype(int)
 
-        cash = float(self.initial_capital)
+        # 研究模式下，净值以固定基准起步，但不再受“现金不足无法建仓”限制。
+        # 这样回测结果表达的是“策略方向是否有效”，而不是“当前本金能否买得起”。
+        equity_value = float(self.initial_capital)
         shares = 0
         entry_cost = 0.0
         entry_index: int | None = None
@@ -65,6 +85,7 @@ class Backtester:
         pending: PendingAction | None = None
         trades: list[TradeRecord] = []
         equity_values: list[float] = []
+        previous_close: float | None = None
 
         for index, row in enumerate(df.itertuples()):
             desired_signal = int(exec_signals.iloc[index])
@@ -72,6 +93,10 @@ class Backtester:
             can_trade = not bool(row.is_suspended)
             can_buy_today = can_trade and not bool(row.is_limit_up)
             can_sell_today = can_trade and not bool(row.is_limit_down)
+            open_price = float(row.adj_open)
+            close_price = float(row.adj_close)
+            executed_buy_today = False
+            executed_sell_today = False
 
             if desired_signal == 1 and shares == 0:
                 pending = PendingAction(action="buy", signal_date_index=index)
@@ -79,37 +104,39 @@ class Backtester:
                 pending = PendingAction(action="sell", signal_date_index=index)
 
             if pending and pending.action == "buy" and shares == 0 and can_buy_today:
-                executed_price = float(row.adj_open) * (1 + config.SLIPPAGE_RATE)
-                lot_cost = executed_price * 100
-                purchasable_lots = int(cash // lot_cost)
-                if purchasable_lots > 0:
-                    shares = purchasable_lots * 100
-                    gross_amount = shares * executed_price
-                    commission = max(gross_amount * config.COMMISSION_RATE, 5.0)
-                    cash -= gross_amount + commission
-                    entry_cost = gross_amount + commission
-                    entry_index = index
-                    earliest_sell_index = index + settlement_days
-                    trades.append(
-                        TradeRecord(
-                            date=trade_date,
-                            action="buy",
-                            price=round(executed_price, 4),
-                            shares=shares,
-                        )
+                executed_price = open_price * (1 + config.SLIPPAGE_RATE)
+                shares = self.research_lot_size
+                gross_amount = shares * executed_price
+                commission = max(gross_amount * config.COMMISSION_RATE, 5.0)
+                entry_cost = gross_amount + commission
+                entry_index = index
+                earliest_sell_index = index + settlement_days
+                # 买入日需要把“开盘成交到收盘”的浮动盈亏和买入佣金一起折算进净值。
+                equity_value += shares * (close_price - executed_price) - commission
+                trades.append(
+                    TradeRecord(
+                        date=trade_date,
+                        action="buy",
+                        price=round(executed_price, 4),
+                        shares=shares,
                     )
+                )
                 pending = None
+                executed_buy_today = True
 
             if pending and pending.action == "sell" and shares > 0 and index >= earliest_sell_index and can_sell_today:
-                executed_price = float(row.adj_open) * (1 - config.SLIPPAGE_RATE)
+                executed_price = open_price * (1 - config.SLIPPAGE_RATE)
                 gross_amount = shares * executed_price
                 commission = max(gross_amount * config.COMMISSION_RATE, 5.0)
                 stamp_duty = gross_amount * config.STAMP_DUTY_RATE
-                cash += gross_amount - commission - stamp_duty
                 pnl_rate = (
                     (gross_amount - commission - stamp_duty - entry_cost) / entry_cost if entry_cost else 0.0
                 )
                 holding_days = index - entry_index if entry_index is not None else None
+                # 卖出日只补“前一收盘到今日开盘卖出”的盈亏差，
+                # 因为持仓期间的昨收到今收盘涨跌已经在前面的日度净值里计入过了。
+                reference_close = previous_close if previous_close is not None else executed_price
+                equity_value += shares * (executed_price - reference_close) - commission - stamp_duty
                 trades.append(
                     TradeRecord(
                         date=trade_date,
@@ -124,9 +151,15 @@ class Backtester:
                 entry_cost = 0.0
                 entry_index = None
                 pending = None
+                executed_sell_today = True
 
-            equity = cash + shares * float(row.adj_close)
-            equity_values.append(equity)
+            # 如果今天持仓且没有在今天开/平仓，就按昨收到今收盘的日度浮盈亏推进净值。
+            if shares > 0 and not executed_buy_today and not executed_sell_today:
+                reference_close = previous_close if previous_close is not None else close_price
+                equity_value += shares * (close_price - reference_close)
+
+            equity_values.append(equity_value)
+            previous_close = close_price
 
         equity = pd.Series(equity_values, index=df.index, dtype="float64")
         drawdown = calculate_drawdown(equity)

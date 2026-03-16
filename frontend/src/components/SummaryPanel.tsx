@@ -10,6 +10,16 @@ interface Props {
 
 export function SummaryPanel({ data, onAnalyze, analysisDisabled, analysisLoading }: Props) {
   const best = data.best_strategy;
+  const lotSize = data.features?.lot_size ?? 100;
+  const equityBasis = data.features?.equity_basis ?? 100000;
+  const isResearchMode = data.features?.mode === "research";
+  const capitalConstrained = data.features?.capital_constrained ?? false;
+  const modeCopy = isResearchMode
+    ? `当前为策略验证模式：不受本金限制，按 ${lotSize} 股标准仓位回测，净值按 ${equityBasis.toLocaleString("zh-CN")} 基准归一化展示。`
+    : capitalConstrained
+      ? "当前为资金约束模式：净值会受到本金和成交单位限制。"
+      : "当前回测已应用统一研究口径。";
+
   return (
     <section className="summary-panel">
       <div className="summary-header">
@@ -19,6 +29,7 @@ export function SummaryPanel({ data, onAnalyze, analysisDisabled, analysisLoadin
           <p className="subtle">
             {data.stock_info.name} / {data.stock_info.ts_code} / {data.period.start_date} 至 {data.period.end_date}
           </p>
+          <p className="subtle">{modeCopy}</p>
         </div>
         <button className="secondary-button" disabled={analysisDisabled || analysisLoading} onClick={onAnalyze}>
           {analysisLoading ? "分析生成中..." : "AI 分析"}
@@ -52,4 +63,3 @@ export function SummaryPanel({ data, onAnalyze, analysisDisabled, analysisLoadin
     </section>
   );
 }
-

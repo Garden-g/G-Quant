@@ -92,6 +92,10 @@ export interface BacktestResponse {
   features: {
     llm_enabled?: boolean;
     generated_at?: string;
+    mode?: string;
+    lot_size?: number;
+    equity_basis?: number;
+    capital_constrained?: boolean;
   };
 }
 

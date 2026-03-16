@@ -177,7 +177,11 @@ class LocalDataService:
 
         latest_date = df["trade_date"].iloc[-1]
         start_date = latest_date - timedelta(days=365 * years)
-        df = df[df["trade_date"] >= start_date].copy()
+        # 这里必须在时间过滤后立刻重置索引。
+        # 原因是后续会把 merge 结果写回当前 df，如果保留旧索引，
+        # pandas 会按“索引标签”对齐，而不是按“行位置”对齐，
+        # 最终把本来能匹配到的数据整列写成 NaN。
+        df = df[df["trade_date"] >= start_date].copy().reset_index(drop=True)
         if df.empty:
             raise ValueError(f"{stock_info.ts_code} 在最近 {years} 年内没有可用数据。")
 
@@ -273,13 +277,14 @@ class LocalDataService:
         adj_df = pd.read_csv(adj_path)
         adj_df["trade_date"] = pd.to_datetime(adj_df["trade_date"].astype(str), format="%Y%m%d")
         adj_df = adj_df[["trade_date", "adj_factor"]].drop_duplicates(subset=["trade_date"])
-        merged = df.merge(adj_df, on="trade_date", how="left")
-        df["adj_factor"] = merged["adj_factor"].ffill().bfill().fillna(1.0)
+        merged = df.merge(adj_df, on="trade_date", how="left").reset_index(drop=True)
+        # 这里显式按位置写回，避免再次触发索引对齐问题。
+        df["adj_factor"] = merged["adj_factor"].ffill().bfill().fillna(1.0).to_numpy()
 
         latest_factor = float(df["adj_factor"].iloc[-1]) or 1.0
         scale = df["adj_factor"] / latest_factor
         for column in ("open", "high", "low", "close"):
-            df[f"adj_{column}"] = df[column].astype(float) * scale
+            df[f"adj_{column}"] = df[column].astype(float).to_numpy() * scale.to_numpy()
 
     def _apply_suspend_flags(self, ts_code: str, df: pd.DataFrame, warnings: list[str]) -> None:
         """合并停牌信息，不存在时用成交量为 0 做弱兜底。"""
@@ -292,8 +297,8 @@ class LocalDataService:
             )
             suspend_df = suspend_df[["trade_date"]].drop_duplicates()
             suspend_df["is_suspended"] = True
-            merged = df.merge(suspend_df, on="trade_date", how="left")
-            df["is_suspended"] = merged["is_suspended"].fillna(False)
+            merged = df.merge(suspend_df, on="trade_date", how="left").reset_index(drop=True)
+            df["is_suspended"] = merged["is_suspended"].fillna(False).to_numpy()
             return
 
         warnings.append("缺少停牌数据，已使用成交量为 0 作为停牌弱兜底。")
@@ -310,9 +315,9 @@ class LocalDataService:
             )
             columns = [column for column in ("trade_date", "up_limit", "down_limit") if column in limit_df]
             limit_df = limit_df[columns].drop_duplicates(subset=["trade_date"])
-            merged = df.merge(limit_df, on="trade_date", how="left")
-            df["up_limit"] = merged.get("up_limit", pd.Series(index=df.index, dtype=float))
-            df["down_limit"] = merged.get("down_limit", pd.Series(index=df.index, dtype=float))
+            merged = df.merge(limit_df, on="trade_date", how="left").reset_index(drop=True)
+            df["up_limit"] = merged.get("up_limit", pd.Series(index=merged.index, dtype=float)).to_numpy()
+            df["down_limit"] = merged.get("down_limit", pd.Series(index=merged.index, dtype=float)).to_numpy()
             df["is_limit_up"] = (
                 df["up_limit"].notna() & (df["close"].astype(float) >= df["up_limit"].astype(float))
             )
